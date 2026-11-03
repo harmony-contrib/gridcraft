@@ -75,7 +75,13 @@ pub fn short_name(pkg: &str) -> &str {
     pkg.strip_prefix("gridcraft-").unwrap_or(pkg)
 }
 
+/// Platform entry-point shims and build tooling outside the regular layering table.
+pub const EXEMPT: &[&str] = &["gridcraft-ohos"];
+
 pub fn classify(pkg: &str) -> Option<Class> {
+    if EXEMPT.contains(&pkg) {
+        return Some(Class::Exempt);
+    }
     let s = short_name(pkg);
     TABLE.iter().find(|(n, _)| *n == s).map(|(_, c)| *c)
 }
@@ -304,7 +310,7 @@ mod tests {
 
     #[test]
     fn apps_and_xtask_exempt() {
-        for app in ["gridcraft", "gridcraft-cli", "gridcraft-web", "xtask"] {
+        for app in ["gridcraft", "gridcraft-cli", "gridcraft-web", "gridcraft-ohos", "xtask"] {
             assert!(check(&[c(app, &[("egui", Normal, false), ("gridcraft-ui-egui", Normal, true)])]).is_empty());
         }
     }

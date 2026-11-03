@@ -15,7 +15,7 @@ const POLL: Duration = Duration::from_secs(4);
 /// How long one read waits for the portal's reply. Without it a portal that never answers blocks
 /// the watcher for good, and the theme stops following the desktop. Shorter than [`POLL`]: a read
 /// that times out drops the connection, and the next poll asks again on a fresh one.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 const REPLY: Duration = Duration::from_secs(2);
 
 /// Whether the desktop asks applications to draw dark. `None` when it says nothing, and when
@@ -76,18 +76,18 @@ impl DesktopTheme {
 /// The session-bus connection the watcher keeps between reads, opened on first use. Off Linux
 /// there is no bus to keep, and a unit struct rather than `()` keeps `let mut link = …` from
 /// reading as a unit binding, which `cargo xtask ci` refuses on those platforms.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 type Link = Option<zbus::blocking::Connection>;
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
 #[derive(Default)]
 pub(crate) struct NoLink;
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
 type Link = NoLink;
 
 /// Ask the portal once, over `link`'s connection (opened if absent, dropped if the bus went
 /// away). D-Bus calls block, so this belongs off the UI thread: the watcher's thread is its
 /// only repeated caller.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 fn read(link: &mut Link) -> Option<bool> {
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
     const SETTINGS: &str = "org.freedesktop.portal.Settings";
@@ -115,7 +115,7 @@ fn read(link: &mut Link) -> Option<bool> {
 
 /// The portal's `color-scheme` answer. `default` means the desktop states no preference, so
 /// neither does the application.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 fn parse(scheme: &str) -> Option<bool> {
     match scheme {
         "prefer-dark" => Some(true),
@@ -125,7 +125,7 @@ fn parse(scheme: &str) -> Option<bool> {
 }
 
 /// macOS and Windows answer through winit, which the caller already has.
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
 fn read(_: &mut Link) -> Option<bool> {
     None
 }
@@ -136,7 +136,7 @@ mod tests {
 
     /// The portal answers with one of three strings; only the two preferences are a choice.
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     fn the_portal_answer_reads_as_a_choice_or_as_none() {
         assert_eq!(parse("prefer-dark"), Some(true));
         assert_eq!(parse("prefer-light"), Some(false));
@@ -146,7 +146,7 @@ mod tests {
 
     /// Off Linux the caller already has winit's answer, so this adds nothing.
     #[test]
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
     fn other_platforms_answer_through_winit() {
         assert_eq!(prefers_dark(), None);
     }

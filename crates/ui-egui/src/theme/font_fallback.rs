@@ -53,6 +53,8 @@ pub(super) fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u
     vec![
         first,
         second,
+        #[cfg(target_env = "ohos")]
+        ("sys-cjk-han-tc", vec![("/system/fonts/HarmonyOS_Sans_TC.ttf".into(), 0)]),
         ("sys-cjk-hangul", cjk_hangul()),
         ("sys-thai", thai()),
         ("sys-lao", lao()),
@@ -142,6 +144,11 @@ pub(super) fn cjk_han_simplified() -> Vec<(String, u32)> {
         (format!("{mac}/Hiragino Sans GB.ttc"), 0), // ships on every recent macOS
         (format!("{mac}/PingFang.ttc"), 0),         // older macOS only; now a downloadable asset
     ];
+    #[cfg(target_env = "ohos")]
+    {
+        v.insert(0, ("/system/fonts/HarmonyOS_Sans_TC.ttf".into(), 0));
+        v.insert(0, ("/system/fonts/HarmonyOS_Sans_SC.ttf".into(), 0));
+    }
     v.extend(noto_cjk("sc", 2));
     for d in LINUX_CJK_DIRS {
         v.push((format!("{d}/wqy/wqy-microhei.ttc"), 0));

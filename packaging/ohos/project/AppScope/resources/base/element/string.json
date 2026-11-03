@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "GridCraft"
+    },
+    {
+      "name": "clipboard_reason",
+      "value": "Paste spreadsheet cells and text into GridCraft."
+    }
+  ]
+}

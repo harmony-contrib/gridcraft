@@ -65,6 +65,8 @@ pub fn system_font_dirs() -> Vec<PathBuf> {
                 dirs.push(PathBuf::from(l).join("Microsoft\\Windows\\Fonts"));
             }
         } else {
+            #[cfg(target_env = "ohos")]
+            dirs.push("/system/fonts".into());
             dirs.extend(["/usr/share/fonts", "/usr/local/share/fonts", "/usr/share/fonts/TTF"].map(Into::into));
             if let Some(h) = &home {
                 dirs.push(h.join(".fonts"));

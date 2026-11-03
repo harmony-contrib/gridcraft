@@ -10,6 +10,10 @@ description = "GridCraft desktop app"
 [lints]
 workspace = true
 
+[features]
+default = []
+ohos-control = []
+
 [dependencies]
 gridcraft-engine = { workspace = true }
 gridcraft-ui-egui = { workspace = true }
@@ -24,25 +28,27 @@ chrono = { workspace = true }
 # Icon + VERSIONINFO for gridcraft.exe; build.rs only uses it when the target is Windows.
 winresource = "0.1"
 
-[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))'.dependencies]
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "linux", target_env = "ohos"))))'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 # Retain X11 fallback; draw Wayland client-side controls without bundled title fonts.
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland-csd-adwaita-notitle"] }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))'.dependencies]
 # Same craft-libs revision as the workspace's craft-update and craft-window (see the root
 # Cargo.toml).
 craft-print = { git = "https://github.com/storytold/craft-libs", rev = "c5a1cbfb5f9049f9270955caffb5bee5997aebf7" }
 craft-update = { workspace = true }
 rfd = { workspace = true }
 arboard = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gridcraft-mcp = { workspace = true }
 # The control channel's token (OS random numbers); already in the tree.
 getrandom = "0.4"
 
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+[target.'cfg(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos")))'.dependencies]
 arboard = { workspace = true, features = ["wayland-data-control"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -70,3 +76,9 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 [[test]]
 name = "mac_menu_appkit"
 harness = false
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+eframe = { workspace = true, features = ["persistence"] }
+openharmony-ability = "1.0.0-beta.5"
+ohos-hilog-binding = { version = "0.2.3", features = ["log"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "extended-plugins"] }
