@@ -17,6 +17,8 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 
 pub mod backstage;
 mod border_preview;
+mod branding;
+pub use branding::Branding;
 mod cell_pictures;
 pub mod chartview;
 pub mod code_editor;

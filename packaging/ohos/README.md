@@ -50,3 +50,10 @@ or its token as a production build. Omit the feature for a normal build.
 
 Validation here covers compilation and packaging. Picker UI, clipboard permission prompts,
 Want delivery, rendering and lifecycle behavior still require separate runtime validation.
+
+## Embedding in another application
+
+A host may set `Services::branding` to `gridcraft_ui_egui::Branding { name, icon_png,
+attribution }`. The window title, Product Information and About use that identity; About keeps
+the upstream contributor/model credits and displays the host's attribution instead of upstream
+product/community links. With `None`, the existing GridCraft identity is preserved.

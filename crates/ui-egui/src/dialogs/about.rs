@@ -2,7 +2,7 @@ use super::Dialog;
 
 /// Help ▸ About GridCraft: the app, its contributors and the AI models that helped. The credits
 /// are compiled in (`crate::credits`, docs/contributors.md).
-pub(super) fn about(ui: &mut egui::Ui, d: &mut Dialog) {
+pub(super) fn about(ui: &mut egui::Ui, d: &mut Dialog, branding: Option<&crate::Branding>) {
     ui.horizontal(|ui| {
         for tab in ["About", "Contributors", "Models"] {
             if ui.selectable_label(d.tab == tab, tab).clicked() {
@@ -15,12 +15,19 @@ pub(super) fn about(ui: &mut egui::Ui, d: &mut Dialog) {
         "Contributors" => crate::credits::contributors_ui(ui),
         "Models" => crate::credits::models_ui(ui),
         _ => {
-            ui.heading("GridCraft");
+            ui.heading(crate::branding::name(branding));
+            if let Some(branding) = branding {
+                branding.show_icon(ui);
+            }
             ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(4.0);
-            ui.label("A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft.");
-            ui.hyperlink_to("getartcraft.com/apps/gridcraft", "https://getartcraft.com/apps/gridcraft");
-            ui.hyperlink_to("Join the ArtCraft Discord", "https://discord.gg/artcraft");
+            if let Some(branding) = branding {
+                ui.label(branding.attribution);
+            } else {
+                ui.label("A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft.");
+                ui.hyperlink_to("getartcraft.com/apps/gridcraft", "https://getartcraft.com/apps/gridcraft");
+                ui.hyperlink_to("Join the ArtCraft Discord", "https://discord.gg/artcraft");
+            }
         }
     }
 }

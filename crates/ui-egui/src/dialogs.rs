@@ -992,6 +992,9 @@ impl Dialog {
             "agents" => Dialog::custom("agents", "Agent Control", json!({})),
             "about" => {
                 let mut d = Dialog::custom("about", "About GridCraft", json!({}));
+                if let Some(branding) = app.services.branding {
+                    d.title = format!("About {}", branding.name);
+                }
                 d.tab = match p("tab").as_str() {
                     Some(t @ ("Contributors" | "Models")) => t.to_string(),
                     _ => "About".into(),
