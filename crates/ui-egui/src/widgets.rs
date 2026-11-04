@@ -581,7 +581,8 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
 /// Draws the modal warning/error message; OK, Enter or Esc clears it and restores editor focus when an edit exists.
 pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     let Some((title, msg)) = app.message.clone() else { return };
-    let title = app.ui.language.tr(&title).to_owned();
+    let title =
+        if title == "GridCraft" { crate::branding::name(app.services.branding.as_ref()).to_owned() } else { app.ui.language.tr(&title).to_owned() };
     let msg = app.ui.language.tr_error(&msg);
     let mut close = false;
     egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {

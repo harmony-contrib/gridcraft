@@ -798,7 +798,7 @@ fn account(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;
     section(ui, lang, "Product Information");
-    let about = app.services.branding.map_or_else(|| lang.tr("About GridCraft").to_owned(), |brand| format!("About {}", brand.name));
+    let about = crate::branding::text(app.services.branding.as_ref(), lang.tr("About GridCraft"));
     ui.label(RichText::new(crate::branding::name(app.services.branding.as_ref())).font(theme::ui_bold(16.0)).color(t.text));
     ui.add_space(8.0);
     egui::Grid::new("backstage_account").num_columns(2).spacing(vec2(18.0, 8.0)).show(ui, |ui| {
@@ -818,7 +818,7 @@ fn account(app: &mut SheetApp, ui: &mut Ui) {
         ui.add_space(12.0);
         ui.vertical(|ui| {
             ui.add_space(14.0);
-            ui.label(RichText::new(&about).font(theme::ui_bold(13.5)).color(t.text));
+            ui.label(RichText::new(about.as_ref()).font(theme::ui_bold(13.5)).color(t.text));
             dim(ui, lang.tr("Version, contributors and the AI models that helped"));
         });
     });
