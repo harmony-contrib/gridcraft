@@ -16,7 +16,7 @@ mod commands;
 mod editing;
 #[cfg(test)]
 pub(crate) use editing::{DRAFT_CODE_HIDDEN, DRAFT_SHEET_GONE};
-mod files;
+pub(crate) mod files;
 mod fonts;
 mod input;
 mod keys;
@@ -41,6 +41,7 @@ impl SheetApp {
             toast: None,
             notice: None,
             services,
+            pending_save_dialog: None,
             printing: Default::default(),
             print_feedback_seen: None,
             synthetic: Default::default(),
@@ -138,6 +139,7 @@ impl SheetApp {
         updates_ui::tick(self, ctx);
         // Files read asynchronously (web file picker, dropped files).
         self.poll_async_opens();
+        self.poll_save_dialog();
         self.autosave(ctx);
         self.update_title(ctx);
         self.request_hidden_paint(ctx);

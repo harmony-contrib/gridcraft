@@ -715,3 +715,98 @@ fn control_requests_route_to_a_window_and_list_windows() {
     let r = call(&mut h, "engine.execute", serde_json::json!({"command": "cell.get", "params": {"cell": "A1"}, "window": 999}));
     assert_eq!(r["ok"], false, "{r}");
 }
+
+#[test]
+fn async_save_dialog_covers_save_as_pdf_export_backstage_save_copy_cancel_and_error() {
+    use std::sync::mpsc;
+
+    use gridcraft_ui_egui::SaveDialogAnswer;
+
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sender: Arc<Mutex<Option<mpsc::Sender<SaveDialogAnswer>>>> = Arc::default();
+    let asked_log = Arc::clone(&asked);
+    let sender_slot = Arc::clone(&sender);
+    let mut h = harness(Services {
+        save_dialog: Some(Box::new(move |suggested| {
+            asked_log.lock().unwrap().push(suggested.to_string());
+            let (tx, rx) = mpsc::channel();
+            *sender_slot.lock().unwrap() = Some(tx);
+            rx
+        })),
+        ..Default::default()
+    });
+    let dir = std::env::temp_dir().join(format!("gridcraft-async-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "hello"})).unwrap();
+
+    // 1. Save As asks without blocking, guards duplicates, and saves on reply.
+    h.state_mut().open_dialog("saveAs", serde_json::json!({}));
+    assert_eq!(asked.lock().unwrap().as_slice(), ["Book1"]);
+    h.state_mut().run_or_alert("file.exportPdf", serde_json::json!({}));
+    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains("already open")));
+    h.state_mut().message = None;
+
+    let xlsx_no_ext = dir.join("AsyncSaved");
+    if let Some(tx) = sender.lock().unwrap().take() {
+        let _ = tx.send(Ok(Some(xlsx_no_ext.to_string_lossy().into_owned())));
+    }
+    h.run_steps(1);
+    let expected_xlsx = dir.join("AsyncSaved.xlsx");
+    assert_eq!(h.state().session.active().and_then(|d| d.path.as_deref()), Some(expected_xlsx.to_string_lossy().as_ref()));
+    assert!(expected_xlsx.exists());
+
+    // 2. Export PDF preserves extra params (e.g. `range`) and forces `.pdf` extension.
+    h.state_mut().run_or_alert("file.exportPdf", serde_json::json!({"range": "A1:B2"}));
+    assert_eq!(asked.lock().unwrap().last().map(String::as_str), Some("AsyncSaved.pdf"));
+    let chosen_wrong_ext = dir.join("SheetOut.xlsx");
+    if let Some(tx) = sender.lock().unwrap().take() {
+        let _ = tx.send(Ok(Some(chosen_wrong_ext.to_string_lossy().into_owned())));
+    }
+    h.run_steps(1);
+    let pdf_path = dir.join("SheetOut.pdf");
+    assert!(std::fs::read(&pdf_path).unwrap().starts_with(b"%PDF-"), "PDF written at {pdf_path:?}");
+    assert!(h.state().message.is_none());
+
+    // 3. Backstage export CSV runs asynchronously and writes CSV.
+    assert!(gridcraft_ui_egui::backstage::export_as(h.state_mut(), "csv"));
+    let csv_target = dir.join("Exported.xlsx");
+    if let Some(tx) = sender.lock().unwrap().take() {
+        let _ = tx.send(Ok(Some(csv_target.to_string_lossy().into_owned())));
+    }
+    h.run_steps(1);
+    let csv_path = dir.join("Exported.csv");
+    assert!(std::fs::read_to_string(&csv_path).unwrap().contains("hello"));
+
+    // 4. Save Copy dialog confirms through save_dialog when path is relative.
+    h.state_mut().open_dialog("saveCopy", serde_json::json!({"format": "csv"}));
+    h.run_steps(2);
+    h.state_mut().dialog.as_mut().unwrap().values.insert("path".into(), serde_json::json!("NamedCopy"));
+    h.run_steps(2);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(2);
+    assert_eq!(asked.lock().unwrap().last().map(String::as_str), Some("NamedCopy.csv"));
+    let copy_path = dir.join("NamedCopy.csv");
+    if let Some(tx) = sender.lock().unwrap().take() {
+        let _ = tx.send(Ok(Some(copy_path.to_string_lossy().into_owned())));
+    }
+    h.run_steps(1);
+    assert!(std::fs::read_to_string(&copy_path).unwrap().contains("hello"));
+
+    // 5. Cancel and error paths clear state and surface alerts.
+    assert!(gridcraft_ui_egui::backstage::export_as(h.state_mut(), "html"));
+    if let Some(tx) = sender.lock().unwrap().take() {
+        let _ = tx.send(Ok(None));
+    }
+    h.run_steps(1);
+    assert!(h.state().message.is_none());
+
+    assert!(gridcraft_ui_egui::backstage::export_as(h.state_mut(), "html"));
+    if let Some(tx) = sender.lock().unwrap().take() {
+        let _ = tx.send(Err("picker permission denied".into()));
+    }
+    h.run_steps(1);
+    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains("picker permission denied")));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

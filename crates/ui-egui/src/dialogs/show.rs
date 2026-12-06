@@ -315,21 +315,31 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         // A bare name has no folder: written as typed it would land in the
                         // process's working directory (`/` from the Finder, the install folder on
                         // Windows), never where the user looks. The picker chooses the folder.
-                        let pick = app.services.pick_save.as_ref();
-                        let target = if path.is_empty() {
-                            pick.and_then(|f| f(&format!("Copy.{fmt}")))
-                        } else if let Some(f) = pick.filter(|_| std::path::Path::new(&path).is_relative()) {
-                            f(&if path.ends_with(&format!(".{fmt}")) { path } else { format!("{path}.{fmt}") })
-                        } else {
-                            Some(path)
+                        let id = match fmt.as_str() {
+                            "csv" => "file.exportCsv",
+                            "html" => "file.exportHtml",
+                            _ => "file.saveAs",
                         };
-                        if let Some(t) = target {
-                            let id = match fmt.as_str() {
-                                "csv" => "file.exportCsv",
-                                "html" => "file.exportHtml",
-                                _ => "file.saveAs",
+                        let suggested = if path.is_empty() {
+                            Some(format!("Copy.{fmt}"))
+                        } else if std::path::Path::new(&path).is_relative() {
+                            Some(if path.ends_with(&format!(".{fmt}")) { path.clone() } else { format!("{path}.{fmt}") })
+                        } else {
+                            None
+                        };
+                        if let (Some(suggested), true) = (suggested.as_deref(), app.services.save_dialog.is_some()) {
+                            let _ = app.start_save_dialog(suggested, move |app, t| {
+                                app.run_or_alert(id, json!({"path": t}));
+                            });
+                        } else {
+                            let target = match (suggested.as_deref(), app.services.pick_save.as_ref()) {
+                                (Some(s), Some(pick)) => pick(s),
+                                _ if path.is_empty() => None,
+                                _ => Some(path),
                             };
-                            app.run_or_alert(id, json!({"path": t}));
+                            if let Some(t) = target {
+                                app.run_or_alert(id, json!({"path": t}));
+                            }
                         }
                     }
                 }

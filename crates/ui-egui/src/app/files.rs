@@ -1,6 +1,39 @@
 use super::{Json, Notice, NoticeKind, OpenWindow, SheetApp, clean_error, json};
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+type SaveDialogCallback = Box<dyn FnOnce(&mut SheetApp, String)>;
+
+pub(crate) struct PendingSaveDialog {
+    rx: Receiver<crate::SaveDialogAnswer>,
+    on_pick: SaveDialogCallback,
+}
 
 impl SheetApp {
+    pub(crate) fn start_save_dialog(&mut self, suggested: &str, on_pick: impl FnOnce(&mut SheetApp, String) + 'static) -> bool {
+        let Some(dialog) = self.services.save_dialog.as_ref() else { return false };
+        if self.pending_save_dialog.is_some() {
+            self.alert("A save dialog is already open.".to_string());
+            return false;
+        }
+        let rx = dialog(suggested);
+        self.pending_save_dialog = Some(PendingSaveDialog { rx, on_pick: Box::new(on_pick) });
+        true
+    }
+
+    pub(super) fn poll_save_dialog(&mut self) {
+        let Some(pending) = self.pending_save_dialog.take() else { return };
+        match pending.rx.try_recv() {
+            Ok(Ok(Some(path))) => (pending.on_pick)(self, path),
+            Ok(Ok(None)) | Err(TryRecvError::Disconnected) => {}
+            Ok(Err(error)) => self.alert(error),
+            Err(TryRecvError::Empty) => self.pending_save_dialog = Some(pending),
+        }
+    }
+
+    pub(crate) fn finish_save_as(&mut self, path: String) {
+        let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
+        self.run_or_alert("file.save", json!({"path": path}));
+    }
     pub fn open_path(&mut self, path: &str) {
         match self.run("file.open", json!({"path": path})) {
             Ok(r) => self.after_open(Some(path), &r),

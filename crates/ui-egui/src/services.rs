@@ -1,10 +1,18 @@
 use super::printing;
+use std::sync::mpsc::Receiver;
 
 type PickSave = Box<dyn Fn(&str) -> Option<String>>;
 type OpenUrl = Box<dyn Fn(&str)>;
 type CopyHtml = Box<dyn FnMut(&str, &str) -> Result<(), String>>;
 type Download = Box<dyn Fn(&str, &[u8])>;
 type PrintPdf = Box<dyn Fn(&[u8])>;
+
+/// Answer delivered by an asynchronous host save dialog: chosen path (`Some`), cancel (`None`),
+/// or an error message (`Err`).
+pub type SaveDialogAnswer = Result<Option<String>, String>;
+
+/// Asynchronous save dialog (`suggested` filename -> receiver polled once per frame).
+pub type SaveDialogFn = Box<dyn Fn(&str) -> Receiver<SaveDialogAnswer>>;
 
 /// Host services the platform shell provides (file pickers, opening URLs).
 #[derive(Default)]
@@ -17,6 +25,9 @@ pub struct Services {
     pub print_native: Option<printing::Submit>,
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
     pub pick_save: Option<PickSave>,
+    /// Asynchronous save dialog with a suggested name (`save_dialog` is preferred over
+    /// `pick_save` when set).
+    pub save_dialog: Option<SaveDialogFn>,
     /// Native picture picker (PNG/JPEG), separate from workbook opening.
     pub pick_picture: Option<Box<dyn Fn() -> Option<String>>>,
     /// Browser picture picker. Each dialog owns its inbox, so canceled picks cannot
@@ -65,5 +76,11 @@ pub struct Chrome {
 impl Default for Chrome {
     fn default() -> Self {
         Chrome { title_bar: true, file_tab: true }
+    }
+}
+
+impl Services {
+    pub(crate) fn has_save_picker(&self) -> bool {
+        self.save_dialog.is_some() || self.pick_save.is_some()
     }
 }
