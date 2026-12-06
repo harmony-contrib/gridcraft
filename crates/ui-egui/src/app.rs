@@ -2,7 +2,7 @@
 use super::clock::monotonic_ms;
 use super::clock::now_ms;
 use super::services::{Chrome, Services};
-use super::state::{NoticeKind, OpenWindow, SaveAnswer, SheetView};
+use super::state::{AfterSave, NoticeKind, OpenWindow, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetView};
 #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
 use super::updates_ui;
 use super::{
@@ -40,14 +40,28 @@ impl SheetApp {
             message: None,
             toast: None,
             notice: None,
+            framework_host: crate::framework::host(services.branding.as_ref()),
             services,
             pending_save_dialog: None,
             printing: Default::default(),
             print_feedback_seen: None,
             synthetic: Default::default(),
+            ctrl_wheel: false,
             synthetic_pending: false,
             synthetic_injected_at_pass: None,
             control_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_input: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_changed: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_seen: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_draft: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_seen_draft: None,
             grid: grid::GridState {
                 last_border: "bottom".into(),
                 last_fill: "#FFFF00".into(),
@@ -72,12 +86,18 @@ impl SheetApp {
             capture_geometry: None,
             capture_geometry_from_raw: false,
             selected_object: None,
+            chart_cache: Default::default(),
             clipboard_text_at_copy: None,
             cut_text: None,
+            accepted_losses: Default::default(),
+            held_losses: Default::default(),
+            after_save: None,
             tab_run: None,
             macros: macro_ui::MacroUi::default(),
             started: now_ms(),
             allow_close: false,
+            window_controls: false,
+            viewport_commands: Vec::new(),
             bring_forward: false,
             open_switch_windows: false,
             ui_window: None,
@@ -86,6 +106,7 @@ impl SheetApp {
             arrange_windows: None,
             #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
             updates_rt: Default::default(),
+            framework_dialogs: Default::default(),
         }
     }
 
@@ -100,7 +121,7 @@ impl SheetApp {
 
     /// Sets up fonts and visuals for a specific persisted interface language.
     pub fn setup_context_for_language(ctx: &egui::Context, dark: bool, language: i18n::Language) {
-        ctx.set_fonts(theme::font_definitions_for_language(language));
+        craft_ui::fonts::load(ctx, theme::font_definitions_for_language(language));
         theme::apply(ctx, dark);
     }
 
@@ -108,17 +129,19 @@ impl SheetApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         self.ensure_text_width(ctx);
         // A keytip control request lives one frame: the ribbon consumes it during `ui`, and
-        // anything that never reached a control (collapsed ribbon, tab switch) is dropped.
+        // anything that never reached a control (collapsed ribbon, tab switch) is dropped. One
+        // made with a switch to the control's tab waits, with its window, for the next `ui` of
+        // that window.
         self.ui.keytip_invoke = None;
         // Floating pictures' textures go with their workbook, even when no sheet is painted.
         let open: Vec<u64> = self.session.documents().iter().map(|d| d.uid).collect();
         floating_pictures::forget_closed(ctx, &open);
+        self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).retain_docs(open.iter().copied());
         self.apply_font_state(ctx);
         if let Some(answer) = self.desktop_theme.take_change() {
             self.desktop_dark = Some(answer);
         }
         self.sync_theme_preference(ctx);
-        self.sync_input_options(ctx);
         // The geometry captures are bound to. Native frames recorded it from their fresh
         // `RawInput` in `raw_input_hook` (including hidden logic-only ticks); the epoch is
         // monotonic, so a resize back to the original values is still a new epoch and old pixels
@@ -131,15 +154,16 @@ impl SheetApp {
         // issues the capture command (after every widget, so a command cannot be missed).
         control::drain_screenshots(self, ctx);
         control::poll(self, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        control::poll_agents(self, ctx);
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
         // frames still see worker completion. `ui` and the desktop app no longer poll it.
         self.poll_printing(ctx);
-        self.guard_window_close(ctx);
         #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
         updates_ui::tick(self, ctx);
         // Files read asynchronously (web file picker, dropped files).
         self.poll_async_opens();
-        self.poll_save_dialog();
+        self.poll_save_dialog(ctx);
         self.autosave(ctx);
         self.update_title(ctx);
         self.request_hidden_paint(ctx);
@@ -159,11 +183,11 @@ impl SheetApp {
             return;
         }
         let Some(d) = self.session.active() else { return };
-        let mut title = format!("{}{}", d.display_title(), if d.is_dirty() { " — Edited" } else { "" });
-        if let Some(branding) = self.services.branding {
-            title.push_str(" — ");
-            title.push_str(branding.name);
-        }
+        let title = format!("{}{}", d.display_title(), if d.is_dirty() { " — Edited" } else { "" });
+        let title = match self.services.branding {
+            Some(branding) => format!("{title} — {}", branding.name),
+            None => crate::channel::window_title(&title),
+        };
         if self.grid.last_title.as_deref() != Some(title.as_str()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.grid.last_title = Some(title);
@@ -200,6 +224,9 @@ impl SheetApp {
         let t0 = now_ms();
         // A script may have switched windows since the last frame.
         self.follow_active_window();
+        // This window's key tip request that waited for this frame (its tab or ribbon was just
+        // shown); any other window's request was dropped before it.
+        self.ui.keytip_invoke = self.ui.keytip_invoke_next.take();
         text_box::before_ui(self, &ctx);
         // Another window came forward without going through a command (which settles drafts
         // first): the draft goes into its own window instead of floating over this one. If its
@@ -209,8 +236,6 @@ impl SheetApp {
         }
         // The language the widgets translate with this frame (see `i18n::current`).
         i18n::set_current(&ctx, self.ui.language);
-        #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
-        updates_ui::show(self, &ctx);
         let t = theme::Tokens::get(&ctx);
         // A host can turn the File tab off while Backstage is already open: close it.
         if !self.chrome.file_tab {
@@ -246,11 +271,28 @@ impl SheetApp {
                 self.perf.grid_ms = now_ms() - g0;
             });
         }
+        // An existing message owns Enter/Escape before the underlying dialog.
+        // A newly created message is still shown in the same frame (#2189).
+        let had_message = self.message.is_some();
+        if had_message {
+            widgets::message_box(self, &ctx);
+        }
         dialogs::show(self, &ctx);
         macro_ui::forget_closed_editor(self);
         macro_ui::question_box(self, &ctx);
-        widgets::message_box(self, &ctx);
+        if !had_message {
+            widgets::message_box(self, &ctx);
+        }
         widgets::toast(self, &ctx);
+        // Last, so its resize cursors win over the widgets under the window edges.
+        ribbon::window_frame(self, &ctx);
+        // The update flow and the framework dialogs run once per frame, in the root window.
+        if ctx.viewport_id() == egui::ViewportId::ROOT {
+            #[cfg(all(not(target_arch = "wasm32"), not(target_env = "ohos")))]
+            updates_ui::show(self, &ctx);
+            self.run_framework_dialogs(ui);
+        }
+        self.flush_viewport_commands(&ctx);
         // Requests are admitted in `logic`, for the root viewport, so only its pass issues them.
         if ctx.viewport_id() == egui::ViewportId::ROOT {
             control::issue_screenshots(self, &ctx);
@@ -303,6 +345,12 @@ impl SheetApp {
         }
         sel.active.a1()
     }
+
+    pub(crate) fn flush_viewport_commands(&mut self, ctx: &egui::Context) {
+        for command in self.viewport_commands.drain(..) {
+            ctx.send_viewport_cmd(command);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +399,41 @@ mod lifecycle_tests {
         assert_eq!(app.synthetic.len(), 2, "press and release stay distinct batches");
     }
 
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    #[test]
+    /// A synthetic Ctrl+wheel touch followed by a plain wheel move gets a zero-delta End inserted before the move.
+    fn synthetic_wheel_events_end_a_stuck_ctrl_touch() {
+        use egui::{Event, Modifiers, MouseWheelUnit, TouchPhase, vec2};
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let wheel = |modifiers| Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Unknown,
+            delta: vec2(0.0, 3.0),
+            phase: TouchPhase::Move,
+            modifiers,
+        };
+        app.synthetic.push_back(vec![wheel(Modifiers::CTRL)]);
+        app.synthetic.push_back(vec![wheel(Modifiers::NONE)]);
+        let mut raw = egui::RawInput::default();
+        app.raw_input_hook(&ctx, &mut raw);
+        assert_eq!(raw.events, vec![wheel(Modifiers::CTRL)]);
+        // A UI pass applied the first batch.
+        app.synthetic.pop_front();
+        app.synthetic_pending = false;
+        app.synthetic_injected_at_pass = None;
+        let mut raw = egui::RawInput::default();
+        app.raw_input_hook(&ctx, &mut raw);
+        let end = Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Unknown,
+            delta: egui::Vec2::ZERO,
+            phase: TouchPhase::End,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(raw.events, vec![end, wheel(Modifiers::NONE)]);
+    }
+
     /// Returns raw input with a screen rect at the given size.
     fn raw_with_size(size: egui::Vec2) -> egui::RawInput {
         egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() }
@@ -360,6 +443,7 @@ mod lifecycle_tests {
     /// A font-gated early-returning pass does not lose the queued step; the hook offers it again and a later real pass applies it.
     fn a_font_gated_pass_offers_the_synthetic_step_again() {
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         ctx.set_fonts(theme::font_definitions());
         let mut app = app();
         app.fonts_ready = true;
@@ -512,7 +596,7 @@ mod lifecycle_tests {
     fn a_logic_only_tick_polls_printing_feedback() {
         let ctx = egui::Context::default();
         let mut app = app();
-        app.printing.printers.push(crate::printing::Printer { name: "Queue".into(), label: String::new(), default: true });
+        app.printing.printers.push(crate::printing::Printer::new("Queue").is_default(true));
         app.run("ui.printSettings", serde_json::json!({"printer": "Queue"})).unwrap();
         app.services.print_native = Some(Box::new(|_, _| {
             let (sender, receiver) = std::sync::mpsc::channel();

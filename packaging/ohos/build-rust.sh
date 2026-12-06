@@ -11,10 +11,12 @@ fi
 
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER="$native_dir/llvm/bin/clang"
 export CC_aarch64_unknown_linux_ohos="$native_dir/llvm/bin/clang"
+export CXX_aarch64_unknown_linux_ohos="$native_dir/llvm/bin/clang++"
 export AR_aarch64_unknown_linux_ohos="$native_dir/llvm/bin/llvm-ar"
 export CFLAGS_aarch64_unknown_linux_ohos="--target=aarch64-linux-ohos --sysroot=\"$native_dir/sysroot\""
+export CXXFLAGS_aarch64_unknown_linux_ohos="$CFLAGS_aarch64_unknown_linux_ohos"
 # Encoded flags preserve SDK paths containing spaces.
-export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+${CARGO_ENCODED_RUSTFLAGS}$'\x1f'}""-C"$'\x1f'"link-arg=--target=aarch64-linux-ohos"
+export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+${CARGO_ENCODED_RUSTFLAGS}$'\x1f'}""-C"$'\x1f'"target-feature=+fp16"$'\x1f'"-C"$'\x1f'"link-arg=--target=aarch64-linux-ohos"
 export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS}"$'\x1f'"-C"$'\x1f'"link-arg=--sysroot=$native_dir/sysroot"
 cd "$(dirname "$0")/../.."
 if [[ " $* " == *"ohos-control"* ]]; then

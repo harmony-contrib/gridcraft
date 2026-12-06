@@ -11,7 +11,7 @@ pub struct Branding {
 }
 
 pub(crate) fn name(branding: Option<&Branding>) -> &'static str {
-    branding.map_or("GridCraft", |brand| brand.name)
+    branding.map_or_else(crate::channel::name, |brand| brand.name)
 }
 
 /// Substitute the product name only in translated application-owned labels.
@@ -60,6 +60,8 @@ mod tests {
         assert_eq!(text(Some(&brand), "About\nGridCraft"), "About\nEmbedded Sheet");
         assert_eq!(text(Some(&brand), "À propos de GridCraft"), "À propos de Embedded Sheet");
         let mut app = crate::SheetApp::new(gridcraft_engine::Session::new(), crate::Services { branding: Some(brand), ..Default::default() });
+        assert_eq!(app.framework_host.app().name, brand.name);
+        assert_eq!(app.framework_host.icon_png(), Some(brand.icon_png));
         let about = crate::dialogs::Dialog::open(&mut app, "about", serde_json::json!({})).expect("about dialog");
         assert_eq!(about.title, "About Embedded Sheet");
         let context = egui::Context::default();

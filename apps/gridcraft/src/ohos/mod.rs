@@ -94,7 +94,7 @@ pub fn start(ability: OpenHarmonyApp) -> Result<(), String> {
         openharmony_app: Some(ability.clone()),
         viewport: egui::ViewportBuilder::default()
             .with_title("GridCraft")
-            .with_app_id("ai.storyteller.gridcraft")
+            .with_app_id(gridcraft_ui_egui::channel::app_id())
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([760.0, 480.0])
             .with_drag_and_drop(true),
@@ -113,6 +113,7 @@ pub fn start(ability: OpenHarmonyApp) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_embed_viewports(true);
+            gridcraft_ui_egui::framework::install_embedded(&cc.egui_ctx, gridcraft_ui_egui::channel::app_id())?;
             let services = services::build(&ability, &grants, &cc.egui_ctx);
             let mut sheet = SheetApp::new(gridcraft_engine::Session::new(), services);
             load_prefs(&mut sheet, &directory);
@@ -120,8 +121,22 @@ pub fn start(ability: OpenHarmonyApp) -> Result<(), String> {
             SheetApp::setup_context_for_language(&cc.egui_ctx, sheet.ui.dark, sheet.ui.language);
             #[cfg(feature = "ohos-control")]
             {
-                let token = include_str!(env!("GRIDCRAFT_OHOS_CONTROL_TOKEN_FILE")).trim().to_owned();
-                sheet.control_rx = Some(crate::control_server::start(7878, Some(token.clone()), cc.egui_ctx.clone())?);
+                let token = craft_automation::security::server_token(Some(include_str!(env!("GRIDCRAFT_OHOS_CONTROL_TOKEN_FILE")).trim()), None)?;
+                let host = craft_ui::runtime::windows::WindowHost::of(&cc.egui_ctx);
+                let (requests, server) = craft_automation::server::listen(7878, token.clone(), host)?;
+                let folder = directory.join("agents");
+                std::fs::create_dir_all(&folder)?;
+                let mut folders = craft_control::agents::AgentFolders::default();
+                folders.read = Some(folder.clone());
+                folders.write = Some(folder);
+                let agents = gridcraft_ui_egui::agents::Agents::new(
+                    None,
+                    format!("GridCraft {}", env!("CARGO_PKG_VERSION")),
+                    craft_control::agents::AgentSwitch::fixed(false, false),
+                    Default::default(),
+                    Box::new(|_| Err("This build manages agent settings at launch.".into())),
+                );
+                sheet.agents = Some(agents.launched_with_control(server, requests, Some(folders)));
                 let details = serde_json::to_vec(&serde_json::json!({"port": 7878, "token": token}))?;
                 files::write_atomic(&directory.join("control.json"), &details)?;
                 log::info!("UI control channel on 127.0.0.1:7878 (connection details in {})", directory.join("control.json").display());
@@ -150,11 +165,15 @@ impl eframe::App for App {
                 files::open_uri(Arc::clone(&self.grants), uri, Arc::clone(inbox), ctx.clone());
             }
         }
-        self.sheet.logic(ctx);
+        self.sheet.with_agent_input(|sheet| {
+            sheet.logic(ctx);
+            sheet.close_path(ctx);
+        });
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.sheet.raw_input_hook(ctx, input);
+        self.sheet.before_input(ctx);
         for file in std::mem::take(&mut input.dropped_files) {
             if let Some(uri) = winit::platform::ohos::drag_drop::file_uri(file.path())
                 && let Some(inbox) = &self.sheet.services.inbox
@@ -164,8 +183,9 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.sheet.ui(ui);
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        gridcraft_ui_egui::framework::before_ui(ui.ctx(), &*frame);
+        self.sheet.with_agent_input(|sheet| sheet.ui(ui));
     }
 
     fn on_exit(&mut self) {

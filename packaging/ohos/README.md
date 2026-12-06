@@ -33,6 +33,7 @@ These scripts only build packages; they do not connect to or install on a device
 The host uses the Ability's preferences directory for `logs/`, `ui.ron`, `ui.json`, `prefs.json`
 and `file-grants.json`. Open and picture pickers deliver bounded file contents asynchronously
 through the existing `Services` inboxes. Imported workbooks use Save As to choose their output.
+The host returns a receiver from `Services::save_dialog` so the frame loop continues while the picker is open.
 Save/export requests the destination folder's persistent read/write grant before the engine's
 atomic temporary-file replacement. Canceling the picker leaves the destination untouched. Saved
 grants are reactivated at startup. Launch and subsequent Want file URIs open through the engine.
@@ -44,7 +45,7 @@ the installed system, including HarmonyOS Sans SC and TC; no fonts are packaged.
 `ohos-control` is opt-in and intended for validation builds. It embeds the randomly generated
 256-bit token from `target/ohos-validation/control.token` (created with mode 0600), starts the
 existing authenticated control server on loopback port 7878, and writes `control.json` in the
-preferences directory with its port and token. The build exports
+preferences directory with its port and token. Control file operations use the `agents/` subdirectory there. The build exports
 `GRIDCRAFT_OHOS_CONTROL_TOKEN_FILE` for the host to include. Do not distribute a validation HAP
 or its token as a production build. Omit the feature for a normal build.
 
@@ -57,3 +58,8 @@ A host may set `Services::branding` to `gridcraft_ui_egui::Branding { name, icon
 attribution }`. The window title, Product Information and About use that identity; About keeps
 the upstream contributor/model credits and displays the host's attribution instead of upstream
 product/community links. With `None`, the existing GridCraft identity is preserved.
+
+Install the shared UI runtime with `gridcraft_ui_egui::framework::install_embedded(&cc.egui_ctx, app_id)` before
+`SheetApp::setup_context_for_language`, using the same app id as the root viewport. In the eframe host, call `sheet.before_input(ctx)` after
+`sheet.raw_input_hook(ctx, input)`, `sheet.close_path(ctx)` after `sheet.logic(ctx)`, and
+`framework::before_ui(ui.ctx(), &*frame)` before `sheet.ui(ui)`. See `apps/gridcraft/src/ohos/mod.rs`.

@@ -1,44 +1,61 @@
-use super::{Json, Notice, NoticeKind, OpenWindow, SheetApp, clean_error, json};
+use super::{Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_error, json};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-type SaveDialogCallback = Box<dyn FnOnce(&mut SheetApp, String)>;
+type SaveDialogCallback = Box<dyn FnOnce(&mut SheetApp, String, &egui::Context)>;
 
 pub(crate) struct PendingSaveDialog {
     rx: Receiver<crate::SaveDialogAnswer>,
+    doc: u64,
+    roots: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     on_pick: SaveDialogCallback,
 }
 
+/// Preserve the filename confirmed by the picker, supplying the suggested extension only for a bare name.
+pub(super) fn picked_path(path: String, extension: &str) -> String {
+    if std::path::Path::new(&path).extension().is_none() { format!("{path}.{extension}") } else { path }
+}
+
 impl SheetApp {
-    pub(crate) fn start_save_dialog(&mut self, suggested: &str, on_pick: impl FnOnce(&mut SheetApp, String) + 'static) -> bool {
+    pub(crate) fn start_save_dialog(&mut self, suggested: &str, on_pick: impl FnOnce(&mut SheetApp, String, &egui::Context) + 'static) -> bool {
         let Some(dialog) = self.services.save_dialog.as_ref() else { return false };
         if self.pending_save_dialog.is_some() {
             self.alert("A save dialog is already open.".to_string());
             return false;
         }
+        let Some(doc) = self.session.active().map(|d| d.uid) else { return false };
+        let roots = gridcraft_engine::file_access::current();
         let rx = dialog(suggested);
-        self.pending_save_dialog = Some(PendingSaveDialog { rx, on_pick: Box::new(on_pick) });
+        self.pending_save_dialog = Some(PendingSaveDialog { rx, doc, roots, on_pick: Box::new(on_pick) });
         true
     }
 
-    pub(super) fn poll_save_dialog(&mut self) {
+    pub(super) fn poll_save_dialog(&mut self, ctx: &egui::Context) {
         let Some(pending) = self.pending_save_dialog.take() else { return };
         match pending.rx.try_recv() {
-            Ok(Ok(Some(path))) => (pending.on_pick)(self, path),
+            Ok(Ok(Some(path))) => {
+                if self.session.active().is_some_and(|d| d.uid == pending.doc) {
+                    gridcraft_engine::file_access::confine(pending.roots.as_ref(), || (pending.on_pick)(self, path, ctx));
+                } else {
+                    self.alert("The workbook that opened the save dialog is no longer in front. Nothing was saved.".into());
+                }
+            }
             Ok(Ok(None)) | Err(TryRecvError::Disconnected) => {}
             Ok(Err(error)) => self.alert(error),
-            Err(TryRecvError::Empty) => self.pending_save_dialog = Some(pending),
+            Err(TryRecvError::Empty) => {
+                self.pending_save_dialog = Some(pending);
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
         }
     }
 
-    pub(crate) fn finish_save_as(&mut self, path: String) {
-        let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
-        self.run_or_alert("file.save", json!({"path": path}));
-    }
     pub fn open_path(&mut self, path: &str) {
         match self.run("file.open", json!({"path": path})) {
             Ok(r) => self.after_open(Some(path), &r),
             // A password-protected workbook: ask for the password; the dialog opens it.
             Err(e) if e.contains(gridcraft_engine::io::PASSWORD_REQUIRED) => self.open_dialog("openPassword", json!({"path": path})),
+            Err(e) if e.contains(gridcraft_engine::io::MODIFY_PASSWORD_REQUIRED) => {
+                self.open_dialog("openPassword", json!({"path": path, "modify": true}))
+            }
             Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),
         }
         self.after_engine();
@@ -128,6 +145,10 @@ impl SheetApp {
                     self.backstage = None;
                     self.open_dialog("openPassword", json!({"name": name, "base64": b64}));
                 }
+                Err(e) if e.contains(gridcraft_engine::io::MODIFY_PASSWORD_REQUIRED) => {
+                    self.backstage = None;
+                    self.open_dialog("openPassword", json!({"name": name, "base64": b64, "modify": true}));
+                }
                 Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),
             }
             self.after_engine();
@@ -139,16 +160,58 @@ impl SheetApp {
     /// forced hidden UI pass from saving the same change twice.
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
         let dirty_xlsx = self.session.active().is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx")));
+        // A workbook saved since an agent changed it is the person's again.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let session = &self.session;
+            self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && d.is_dirty()));
+        }
+        if !(self.ui.autosave && dirty_xlsx) {
+            self.end_autosave_hold();
+        }
         let now = crate::monotonic_ms();
         let autosave_due =
             self.ui.autosave && self.editor.is_none() && self.text_box_editor.is_none() && now - self.grid.last_autosave > 2000.0 && dirty_xlsx;
         if autosave_due {
             self.grid.last_autosave = now;
+            // AutoSave never drops something on its own: it waits for a Save, which asks.
+            let losses = self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) });
+            if !losses.is_empty() {
+                let uid = self.session.active().map(|d| d.uid).unwrap_or_default();
+                if self.held_losses.get(&uid) != Some(&losses) {
+                    let text = format!("AutoSave is on hold for this workbook. {}", losses.messages().join(" "));
+                    self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
+                    self.held_losses.insert(uid, losses);
+                }
+                return;
+            }
+            self.end_autosave_hold();
             self.store_view_state();
+            // Changes an agent made are saved only inside its folders (an agent's edit to a workbook
+            // the person opened elsewhere waits for the person's own Save).
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let roots = self.session.active().and_then(|d| self.agent_changed.get(&d.uid).cloned());
+                let session = &mut self.session;
+                let _ = gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})));
+            }
+            #[cfg(target_arch = "wasm32")]
             let _ = self.session.run("file.save", json!({}));
         } else if self.ui.autosave && dirty_xlsx {
             // Keep checking even when no input arrives while the window is hidden.
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
+    }
+
+    /// AutoSave's hold on the active workbook lasts while AutoSave is on and the workbook has
+    /// changes whose loss wasn't agreed to. When it ends, so does its notice (another notice stays),
+    /// and a later hold is said again.
+    fn end_autosave_hold(&mut self) {
+        let Some(uid) = self.session.active().map(|d| d.uid) else { return };
+        if self.held_losses.remove(&uid).is_some()
+            && self.notice.as_ref().is_some_and(|n| n.action.as_ref().is_some_and(|(_, dialog)| dialog == "saveLoss"))
+        {
+            self.notice = None;
         }
     }
 

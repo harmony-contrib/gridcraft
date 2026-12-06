@@ -38,7 +38,7 @@ impl SheetApp {
         let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
         let suggested = format!("{stem}.pdf");
         if self.services.save_dialog.is_some() {
-            let _ = self.start_save_dialog(&suggested, move |app, path| app.finish_export_pdf(params, path));
+            let _ = self.start_save_dialog(&suggested, move |app, path, _| app.finish_export_pdf(params, path));
             return;
         }
         let Some(pick) = &self.services.pick_save else { return };
