@@ -25,25 +25,42 @@ pub const MAC_CONTENT_LEFT: f32 = MAC_LIGHTS_LEFT + 2.0 * MAC_LIGHT_PITCH + MAC_
 /// Leave room for the macOS traffic lights when the content extends into the title bar.
 pub const TITLE_LEFT_PAD: f32 = if MAC { MAC_CONTENT_LEFT } else { 8.0 };
 
-pub(super) const TITLE_BAR_H: f32 = if MAC { MAC_TITLE_BAR } else { 38.0 };
+pub(super) const TITLE_BAR_H: f32 = if MAC {
+    MAC_TITLE_BAR
+} else if cfg!(target_env = "ohos") {
+    32.0
+} else {
+    38.0
+};
 
-/// The tallest title-bar controls, smaller on macOS to keep a margin in the shorter bar.
-pub(super) const TITLE_CONTROL_H: f32 = if MAC { 22.0 } else { 26.0 };
+/// The tallest title-bar controls, smaller on macOS and OpenHarmony to keep a margin in the shorter bar.
+pub(super) const TITLE_CONTROL_H: f32 = if MAC {
+    22.0
+} else if cfg!(target_env = "ohos") {
+    24.0
+} else {
+    26.0
+};
 
 /// Draws the title bar: drag/maximize, AutoSave toggle, Home/Save/Undo/Redo/More, search, share, comments and theme controls, with a centered truncated title.
 pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let ch = TITLE_CONTROL_H;
     egui::Panel::top("title_bar").exact_size(TITLE_BAR_H).frame(egui::Frame::NONE.fill(t.window)).show(ui, |ui| {
+        #[cfg(not(target_env = "ohos"))]
         let rect = ui.max_rect();
-        // Dragging the empty title area moves the window.
-        let bg = ui.interact(rect, ui.scope_id().with("drag_title"), Sense::click_and_drag());
-        if bg.drag_started() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        if bg.double_clicked() {
-            let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+        // Dragging the empty title area moves the window. On OpenHarmony the native OS title bar
+        // directly above owns dragging, maximizing and the window title.
+        #[cfg(not(target_env = "ohos"))]
+        {
+            let bg = ui.interact(rect, ui.scope_id().with("drag_title"), Sense::click_and_drag());
+            if bg.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if bg.double_clicked() {
+                let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+            }
         }
         ui.horizontal_centered(|ui| {
             ui.add_space(TITLE_LEFT_PAD);
@@ -118,6 +135,7 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                     app.print_now(json!({}));
                 }
             });
+            #[cfg(not(target_env = "ohos"))]
             let left_end = ui.min_rect().right();
             let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if app.window_controls {
@@ -150,7 +168,7 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                 // Quick light/dark switch (#194); right-click offers System as well. The same
                 // choice lives in File › Display theme and the View tab.
                 let lang = app.ui.language;
-                let theme = icon_button(ui, Icon::Appearance, t.text_dim, "Dark Mode", vec2(28.0, 26.0));
+                let theme = icon_button(ui, Icon::Appearance, t.text_dim, "Dark Mode", vec2(28.0, ch));
                 let dark = ui.ctx().theme() == egui::Theme::Dark;
                 theme.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, dark, lang.tr("Dark Mode")));
                 if theme.clicked() {
@@ -159,16 +177,23 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                 theme.context_menu(|ui| theme_choices(app, ui));
                 ui.min_rect().left()
             });
+            #[cfg(target_env = "ohos")]
+            let _ = right;
             // Centred title, cut with "…" so it never runs under the controls on either side.
-            let title = app.session.active().map(|d| d.display_title()).unwrap_or_default();
-            let dirty = app.session.active().is_some_and(|d| d.is_dirty());
-            let max_w = title_max_width(rect.center().x, left_end, right.inner);
-            paint_title(ui, rect.center(), &title, dirty, max_w, t.text);
+            // On OpenHarmony, the native OS title bar above already shows the workbook title.
+            #[cfg(not(target_env = "ohos"))]
+            {
+                let title = app.session.active().map(|d| d.display_title()).unwrap_or_default();
+                let dirty = app.session.active().is_some_and(|d| d.is_dirty());
+                let max_w = title_max_width(rect.center().x, left_end, right.inner);
+                paint_title(ui, rect.center(), &title, dirty, max_w, t.text);
+            }
         });
     });
 }
 
 /// Lay out the title truncated to fit `max_w` together with the unsaved marker (when `dirty`).
+#[cfg(any(test, not(target_env = "ohos")))]
 fn title_galleys(
     painter: &egui::Painter,
     title: &str,
@@ -185,10 +210,12 @@ fn title_galleys(
 }
 
 /// Gap kept between the title and the controls beside it.
+#[cfg(any(test, not(target_env = "ohos")))]
 const TITLE_GAP: f32 = 12.0;
 
 /// The widest the centred title may be without reaching the controls that end at `left_end` or
 /// start at `right_start`.
+#[cfg(any(test, not(target_env = "ohos")))]
 fn title_max_width(center_x: f32, left_end: f32, right_start: f32) -> f32 {
     let half = (center_x - left_end).min(right_start - center_x) - TITLE_GAP;
     (2.0 * half).max(0.0)
@@ -196,6 +223,7 @@ fn title_max_width(center_x: f32, left_end: f32, right_start: f32) -> f32 {
 
 /// Paint the workbook title centred on `center`, truncated with "…" to `max_w`. The unsaved
 /// marker stays visible however short the title gets.
+#[cfg(any(test, not(target_env = "ohos")))]
 fn paint_title(ui: &Ui, center: egui::Pos2, title: &str, dirty: bool, max_w: f32, color: Color32) {
     let (galley, dot) = title_galleys(ui.painter(), title, dirty, max_w, color);
     let dot_w = dot.as_ref().map_or(0.0, |g| g.size().x);
@@ -216,7 +244,7 @@ const RESIZE_BAND: f32 = 5.0;
 
 /// Draw application controls and edge resizing for frameless windows.
 pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
-    if !app.window_controls {
+    if cfg!(target_env = "ohos") || !app.window_controls {
         return;
     }
     let (maximized, fullscreen) = ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
