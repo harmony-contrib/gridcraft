@@ -78,6 +78,10 @@ pub(super) fn fontconfig_arabic() -> Option<(String, u32)> {
     static PREFERRED: std::sync::OnceLock<Option<(String, u32)>> = std::sync::OnceLock::new();
     PREFERRED
         .get_or_init(|| {
+            // OpenHarmony has no fontconfig: never spawn `fc-match` there.
+            if cfg!(target_env = "ohos") {
+                return None;
+            }
             let out = std::process::Command::new("fc-match").args(["--format=%{file}\n%{index}\n", ":lang=ar"]).output().ok()?;
             let (file, index) = parse_fc_match(&String::from_utf8_lossy(&out.stdout)).filter(|_| out.status.success())?;
             let bytes = crate::fonts::read_font(std::path::Path::new(&file))?;
